@@ -1,0 +1,1349 @@
+Dim swApp As Object
+Dim Part As Object
+Dim boolstatus As Boolean
+Dim lf As Integer
+Dim fixOnly As Boolean
+Const ROOT = "C:\Apex-V6\"
+Const TP = "C:\ProgramData\SolidWorks\SOLIDWORKS 2026\templates\Part.prtdot"
+Const TA = "C:\ProgramData\SolidWorks\SOLIDWORKS 2026\templates\Assembly.asmdot"
+
+Sub L(s As String)
+    lf = FreeFile
+    Open ROOT & "macros\log.txt" For Append As #lf
+    Print #lf, Format(Now, "hh:nn:ss") & " " & s
+    Close #lf
+End Sub
+
+Sub NewPart()
+    Set Part = swApp.NewDocument(TP, 0, 0, 0)
+    Part.Extension.SetUserPreferenceInteger 263, 0, 5
+    AxisAt 0, 0, "AXIS_Z"
+End Sub
+
+Sub Sk(pl As String)
+    Part.ClearSelection2 True
+    boolstatus = Part.Extension.SelectByID2(pl, "PLANE", 0, 0, 0, False, 0, Nothing, 0)
+    If Not boolstatus Then L "  ! plane not found " & pl
+    Part.SketchManager.InsertSketch True
+    Part.ClearSelection2 True
+End Sub
+
+Sub Def()
+    ' small sketches are dimensioned from the origin; large repeated ones are fixed in place
+    Dim n As Long, v As Variant
+    Part.ClearSelection2 True
+    v = Part.SketchManager.ActiveSketch.GetSketchSegments
+    n = UBound(v) + 1
+    If n <= 8 And Not fixOnly Then
+        boolstatus = Part.Extension.SelectByID2("Point1@Origin", "EXTSKETCHPOINT", 0, 0, 0, True, 6, Nothing, 0)
+        n = Part.SketchManager.FullyDefineSketch(True, True, 1023, True, 1, Nothing, 1, Nothing, 1, 1)
+    End If
+    If Part.SketchManager.ActiveSketch.GetConstrainedStatus <> 3 Then
+        Part.ClearSelection2 True
+        Part.Extension.SelectAll
+        Part.SketchAddConstraints "sgFIXED"
+    End If
+    fixOnly = False
+    If Part.SketchManager.ActiveSketch.GetConstrainedStatus <> 3 Then L "  sketch not fully defined"
+    Part.ClearSelection2 True
+End Sub
+
+Sub Pl(base As String, d As Double, nm As String)
+    Dim f As Object, c As Long
+    Part.ClearSelection2 True
+    boolstatus = Part.Extension.SelectByID2(base, "PLANE", 0, 0, 0, False, 0, Nothing, 0)
+    c = 8
+    If d < 0 Then c = 8 + 256
+    Set f = Part.FeatureManager.InsertRefPlane(c, Abs(d), 0, 0, 0, 0)
+    If f Is Nothing Then
+        L "  ! plane failed " & nm
+    Else
+        f.Name = nm
+    End If
+    Part.ClearSelection2 True
+End Sub
+
+Sub AxisAt(x As Double, y As Double, nm As String)
+    ' axis parallel to Z through (x, y)
+    Dim a As String, b As String, f As Object
+    a = "Right Plane": b = "Top Plane"
+    If Abs(x) > 0.0000001 Then a = nm & "_X": Pl "Right Plane", x, a
+    If Abs(y) > 0.0000001 Then b = nm & "_Y": Pl "Top Plane", y, b
+    Part.ClearSelection2 True
+    Part.Extension.SelectByID2 a, "PLANE", 0, 0, 0, False, 0, Nothing, 0
+    Part.Extension.SelectByID2 b, "PLANE", 0, 0, 0, True, 0, Nothing, 0
+    boolstatus = Part.InsertAxis2(True)
+    Set f = Part.FeatureByPositionReverse(0)
+    f.Name = nm
+    If Not boolstatus Then L "  ! axis failed " & nm
+    Part.ClearSelection2 True
+End Sub
+
+Sub Boss(a As Double, b As Double, nm As String)
+    Dim f As Object, t0 As Long
+    Def
+    If Abs(a) > 0.0000001 Then t0 = 3 Else t0 = 0
+    Set f = Part.FeatureManager.FeatureExtrusion3(True, False, False, 0, 0, b - a, 0, False, False, False, False, 0, 0, False, False, False, False, True, True, True, t0, Abs(a), a < 0)
+    If f Is Nothing Then
+        L "  ! boss failed " & nm
+    Else
+        f.Name = nm
+    End If
+End Sub
+
+Sub CutMid(d As Double, nm As String)
+    ' cut by d, centred on the sketch plane
+    Dim f As Object
+    Def
+    Set f = Part.FeatureManager.FeatureCut4(True, False, False, 6, 0, d, 0, False, False, False, False, 0, 0, False, False, False, False, False, True, True, True, True, False, 0, 0, False, False)
+    If f Is Nothing Then
+        L "  ! cut failed " & nm
+    Else
+        f.Name = nm
+    End If
+End Sub
+
+Sub HidePl()
+    Dim f As Object
+    Set f = Part.FirstFeature
+    Do While Not f Is Nothing
+        If f.GetTypeName2 = "RefPlane" Or f.GetTypeName2 = "RefAxis" Then
+            f.Select2 False, 0
+            Part.BlankRefGeom
+        End If
+        Set f = f.GetNextFeature
+    Loop
+    Part.ClearSelection2 True
+End Sub
+
+Sub BankPlanes()
+    ' planes through the crank axis, square to each cylinder bank
+    Dim k As Long, f As Object, t As Variant
+    For k = 0 To 1
+        Part.ClearSelection2 True
+        Part.Extension.SelectByID2 "Top Plane", "PLANE", 0, 0, 0, False, 0, Nothing, 0
+        Part.Extension.SelectByID2 "AXIS_Z", "AXIS", 0, 0, 0, True, 1, Nothing, 0
+        Set f = Part.FeatureManager.InsertRefPlane(16 + 256 * k, 0.785398163397448, 4, 0, 0, 0)
+        If f Is Nothing Then
+            L "  ! bank plane failed"
+        Else
+            t = f.GetSpecificFeature2.Transform.ArrayData
+            If t(6) * t(7) > 0 Then f.Name = "BANK_R" Else f.Name = "BANK_L"
+            L "  " & f.Name & " normal " & Format(t(6), "0.000") & "," & Format(t(7), "0.000") & "," & Format(t(8), "0.000")
+        End If
+    Next k
+    Part.ClearSelection2 True
+End Sub
+
+Sub BoreCut(pln As String, j As Long, a As Double, b As Double, zs As Variant, r As Double, nm As String)
+    ' round bores along a cylinder bank, from height a to height b
+    Dim k As Long, f As Object, t As Variant, m As Double, h As Double, p(2) As Double, vp As Variant, pt As Object, q As Variant, i As Long
+    m = (a + b) / 2
+    For k = 0 To 1
+        Part.ClearSelection2 True
+        Part.Extension.SelectByID2 pln, "PLANE", 0, 0, 0, False, 0, Nothing, 0
+        Set f = Part.FeatureManager.InsertRefPlane(8 + 256 * k, m, 0, 0, 0, 0)
+        t = f.GetSpecificFeature2.Transform.ArrayData
+        h = (t(9) * j + t(10)) * 0.707106781186548
+        If Abs(h - m) < 0.000001 Then Exit For
+        f.Select2 False, 0
+        Part.EditDelete
+    Next k
+    f.Name = pln & "_BORE"
+    L "  bore plane height " & Format(h * 1000, "0.00")
+    Sk pln & "_BORE"
+    Part.SketchManager.AddToDB = True
+    For i = 0 To UBound(zs)
+        p(0) = m * 0.707106781186548 * j: p(1) = m * 0.707106781186548: p(2) = zs(i)
+        vp = p
+        Set pt = swApp.GetMathUtility.CreatePoint((vp))
+        Set pt = pt.MultiplyTransform(Part.SketchManager.ActiveSketch.ModelToSketchTransform)
+        q = pt.ArrayData
+        Part.SketchManager.CreateCircleByRadius q(0), q(1), 0, r
+    Next i
+    Part.SketchManager.AddToDB = False
+    CutMid b - a, nm
+End Sub
+
+Sub Bend(deg As Double, nm As String)
+    Dim f As Object, sn As String, v As Variant, k As Long, y0 As Double
+    Part.ClearSelection2 True
+    Part.Extension.SelectAll
+    Part.SketchAddConstraints "sgFIXED"
+    Part.ClearSelection2 True
+    sn = Part.SketchManager.ActiveSketch.Name
+    Part.SketchManager.InsertSketch True
+    For k = 0 To 1
+        Part.ClearSelection2 True
+        Part.Extension.SelectByID2 sn, "SKETCH", 0, 0, 0, False, 0, Nothing, 0
+        Set f = Part.FeatureManager.FeatureRevolve2(True, True, False, False, (k = 1), False, 0, 0, deg * 3.14159265358979 / 180, 0, False, False, 0, 0, 0, 0, 0, True, True, True)
+        If f Is Nothing Then L "  ! bend failed": Exit Sub
+        v = Part.GetPartBox(True)
+        L "  bend top " & Format(v(4) * 1000, "0.00")
+        If v(4) > 0.2205 Then Exit For
+        f.Select2 False, 0
+        Part.EditDelete
+    Next k
+    f.Name = nm
+End Sub
+
+Sub FinV(num As String, mat As String, r As Double, g As Double, b As Double, vexp As Double, bexp As String)
+    Dim v As Variant, e As Long, w As Long, m As Object, db As String, col As Variant, nm As String, rho As Double, vol As Double, st As String, i As Long, bd As Variant
+    Part.SetMaterialPropertyName2 "", "SOLIDWORKS Materials", mat
+    Part.Extension.CustomPropertyManager("").Add3 "Description", 30, num, 2
+    Part.Extension.CustomPropertyManager("").Add3 "Material", 30, Chr(34) & "SW-Material@" & num & ".SLDPRT" & Chr(34), 2
+    Part.Extension.CustomPropertyManager("").Add3 "Mass", 30, Chr(34) & "SW-Mass@" & num & ".SLDPRT" & Chr(34), 2
+    Part.Extension.CustomPropertyManager("").Add3 "DrawnBy", 30, "Hemavardhan Juvvi", 2
+    Part.Extension.CustomPropertyManager("").Add3 "Project", 30, "Apex V6", 2
+    col = Part.MaterialPropertyValues
+    col(0) = r: col(1) = g: col(2) = b: col(3) = 0.8: col(4) = 1: col(5) = 0.4: col(6) = 0.3: col(7) = 0: col(8) = 0
+    Part.MaterialPropertyValues = col
+    HidePl
+    Part.ForceRebuild3 False
+    Part.ShowNamedView2 "*Isometric", 7
+    Part.ViewZoomtofit2
+    Set m = Part.Extension.CreateMassProperty
+    nm = Part.GetMaterialPropertyName2("", db)
+    rho = Part.GetUserPreferenceDoubleValue(7)
+    rho = m.Density
+    vol = m.Volume * 1000000000#
+    v = Part.GetPartBox(True)
+    For i = 0 To 5: st = st & Format(v(i) * 1000, "0.00") & IIf(i < 5, ",", ""): Next i
+    bd = Part.GetBodies2(0, False)
+    L num & " | " & IIf(Abs(vol - vexp) < 0.0002 * vexp, "VOL OK", "VOL DIFFERS " & Format(vol, "0.0") & " want " & Format(vexp, "0.0")) & " | bodies " & (UBound(bd) + 1) & " | box " & st & IIf(st = bexp, "", " want " & bexp) & " | " & nm & " rho " & rho & " mass_g " & Format(m.Mass * 1000, "0.0")
+    boolstatus = Part.Extension.SaveAs(ROOT & "solidworks\" & num & ".SLDPRT", 0, 1, Nothing, e, w)
+    If Not boolstatus Then L "  ! save " & e
+End Sub
+
+Sub P_Crankcase()
+    NewPart
+    BankPlanes
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.068
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.056
+    Part.SketchManager.AddToDB = False
+    Boss -0.173, 0.173, "Main housing"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine -0.001414214, 0.072124892, 0, 0.072124892, -0.001414214, 0
+    Part.SketchManager.CreateLine 0.072124892, -0.001414214, 0, 0.090509668, 0.016970563, 0
+    Part.SketchManager.CreateLine 0.090509668, 0.016970563, 0, 0.016970563, 0.090509668, 0
+    Part.SketchManager.CreateLine 0.016970563, 0.090509668, 0, -0.001414214, 0.072124892, 0
+    Part.SketchManager.AddToDB = False
+    fixOnly = True
+    Boss -0.149, 0.171, "Cylinder deck R"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine -0.072124892, -0.001414214, 0, 0.001414214, 0.072124892, 0
+    Part.SketchManager.CreateLine 0.001414214, 0.072124892, 0, -0.016970563, 0.090509668, 0
+    Part.SketchManager.CreateLine -0.016970563, 0.090509668, 0, -0.090509668, 0.016970563, 0
+    Part.SketchManager.CreateLine -0.090509668, 0.016970563, 0, -0.072124892, -0.001414214, 0
+    Part.SketchManager.AddToDB = False
+    fixOnly = True
+    Boss -0.171, 0.149, "Cylinder deck L"
+    Sk "Top Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine -0.046, 0.171, 0, 0.046, 0.171, 0
+    Part.SketchManager.CreateLine 0.046, 0.171, 0, 0.046, -0.171, 0
+    Part.SketchManager.CreateLine 0.046, -0.171, 0, -0.046, -0.171, 0
+    Part.SketchManager.CreateLine -0.046, -0.171, 0, -0.046, 0.171, 0
+    Part.SketchManager.AddToDB = False
+    Boss -0.083, -0.062, "Sump"
+    Sk "Top Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine -0.0615, 0.173, 0, 0.0615, 0.173, 0
+    Part.SketchManager.CreateLine 0.0615, 0.173, 0, 0.0615, -0.173, 0
+    Part.SketchManager.CreateLine 0.0615, -0.173, 0, -0.0615, -0.173, 0
+    Part.SketchManager.CreateLine -0.0615, -0.173, 0, -0.0615, 0.173, 0
+    Part.SketchManager.AddToDB = False
+    Boss -0.068, -0.06, "Scavenge rail"
+    Sk "Top Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine 0.0515, 0.1725, 0, 0.0845, 0.1725, 0
+    Part.SketchManager.CreateLine 0.0845, 0.1725, 0, 0.0845, -0.1725, 0
+    Part.SketchManager.CreateLine 0.0845, -0.1725, 0, 0.0515, -0.1725, 0
+    Part.SketchManager.CreateLine 0.0515, -0.1725, 0, 0.0515, 0.1725, 0
+    Part.SketchManager.AddToDB = False
+    Boss -0.046, -0.03, "Engine mount R"
+    Sk "Top Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine -0.0845, 0.1725, 0, -0.0515, 0.1725, 0
+    Part.SketchManager.CreateLine -0.0515, 0.1725, 0, -0.0515, -0.1725, 0
+    Part.SketchManager.CreateLine -0.0515, -0.1725, 0, -0.0845, -0.1725, 0
+    Part.SketchManager.CreateLine -0.0845, -0.1725, 0, -0.0845, 0.1725, 0
+    Part.SketchManager.AddToDB = False
+    Boss -0.046, -0.03, "Engine mount L"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.057
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.019
+    Part.SketchManager.AddToDB = False
+    Boss -0.173, -0.153, "Main bearing 1"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.057
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.019
+    Part.SketchManager.AddToDB = False
+    Boss -0.067, -0.043, "Main bearing 2"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.057
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.019
+    Part.SketchManager.AddToDB = False
+    Boss 0.043, 0.067, "Main bearing 3"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.057
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.019
+    Part.SketchManager.AddToDB = False
+    Boss 0.153, 0.173, "Main bearing 4"
+    BoreCut "BANK_R", 1, 0.048, 0.08, Array(-0.099, 0.011, 0.121), 0.043, "Cylinder bores R"
+    BoreCut "BANK_L", -1, 0.048, 0.08, Array(-0.121, -0.011, 0.099), 0.043, "Cylinder bores L"
+    FinV "Crankcase", "356.0-T6 Permanent Mold cast (SS)", 0.24, 0.26, 0.32, 3564941.64, "-90.51,-83.00,-173.00,90.51,90.51,173.00"
+End Sub
+
+Sub P_Barrel()
+    NewPart
+    Sk "Top Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine -0.048, 0.052, 0, 0.048, 0.052, 0
+    Part.SketchManager.CreateLine 0.048, 0.052, 0, 0.048, -0.052, 0
+    Part.SketchManager.CreateLine 0.048, -0.052, 0, -0.048, -0.052, 0
+    Part.SketchManager.CreateLine -0.048, -0.052, 0, -0.048, 0.052, 0
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.043
+    Part.SketchManager.AddToDB = False
+    Boss 0.076, 0.158, "Water jacket"
+    Sk "Top Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine -0.054, 0.054, 0, 0.054, 0.054, 0
+    Part.SketchManager.CreateLine 0.054, 0.054, 0, 0.054, -0.054, 0
+    Part.SketchManager.CreateLine 0.054, -0.054, 0, -0.054, -0.054, 0
+    Part.SketchManager.CreateLine -0.054, -0.054, 0, -0.054, 0.054, 0
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.043
+    Part.SketchManager.AddToDB = False
+    Boss 0.158, 0.166, "Fire deck"
+    Sk "Top Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.043
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.04
+    Part.SketchManager.AddToDB = False
+    Boss 0.056, 0.166, "Dry liner"
+    FinV "Barrel", "356.0-T6 Permanent Mold cast (SS)", 0.7, 0.74, 0.78, 475255.79, "-54.00,56.00,-54.00,54.00,166.00,54.00"
+End Sub
+
+Sub P_Cylinder_head()
+    NewPart
+    Sk "Top Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine -0.08, 0.165, 0, 0.08, 0.165, 0
+    Part.SketchManager.CreateLine 0.08, 0.165, 0, 0.08, -0.165, 0
+    Part.SketchManager.CreateLine 0.08, -0.165, 0, -0.08, -0.165, 0
+    Part.SketchManager.CreateLine -0.08, -0.165, 0, -0.08, 0.165, 0
+    Part.SketchManager.AddToDB = False
+    Boss 0.166, 0.22, "Casting"
+    Pl "Right Plane", 0.05, "CUT1"
+    Sk "CUT1"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0.11, 0.2, 0, 0.014
+    Part.SketchManager.CreateCircleByRadius 0, 0.2, 0, 0.014
+    Part.SketchManager.CreateCircleByRadius -0.11, 0.2, 0, 0.014
+    Part.SketchManager.AddToDB = False
+    CutMid 0.06, "Port bores A"
+    Pl "Right Plane", -0.05, "CUT2"
+    Sk "CUT2"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0.11, 0.2, 0, 0.014
+    Part.SketchManager.CreateCircleByRadius 0, 0.2, 0, 0.014
+    Part.SketchManager.CreateCircleByRadius -0.11, 0.2, 0, 0.014
+    Part.SketchManager.AddToDB = False
+    CutMid 0.06, "Port bores B"
+    Pl "Top Plane", 0.183, "CUT3"
+    Sk "CUT3"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0.02, 0.11, 0, 0.013
+    Part.SketchManager.CreateCircleByRadius -0.02, 0.11, 0, 0.013
+    Part.SketchManager.CreateCircleByRadius 0.02, 0, 0, 0.013
+    Part.SketchManager.CreateCircleByRadius -0.02, 0, 0, 0.013
+    Part.SketchManager.CreateCircleByRadius 0.02, -0.11, 0, 0.013
+    Part.SketchManager.CreateCircleByRadius -0.02, -0.11, 0, 0.013
+    Part.SketchManager.AddToDB = False
+    CutMid 0.034, "Valve throats"
+    Pl "Top Plane", 0.193, "CUT4"
+    Sk "CUT4"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0.11, 0, 0.005
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.005
+    Part.SketchManager.CreateCircleByRadius 0, -0.11, 0, 0.005
+    Part.SketchManager.AddToDB = False
+    CutMid 0.054, "Spark plug bores"
+    FinV "Cylinder head", "356.0-T6 Permanent Mold cast (SS)", 0.24, 0.26, 0.32, 2528010.50, "-80.00,166.00,-165.00,80.00,220.00,165.00"
+End Sub
+
+Sub P_Cam_cover()
+    NewPart
+    Sk "Top Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine -0.08, 0.169, 0, 0.08, 0.169, 0
+    Part.SketchManager.CreateLine 0.08, 0.169, 0, 0.08, -0.169, 0
+    Part.SketchManager.CreateLine 0.08, -0.169, 0, -0.08, -0.169, 0
+    Part.SketchManager.CreateLine -0.08, -0.169, 0, -0.08, 0.169, 0
+    Part.SketchManager.AddToDB = False
+    Boss 0.22, 0.228, "Flange"
+    Sk "Top Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine -0.067, 0.165, 0, 0.067, 0.165, 0
+    Part.SketchManager.CreateLine 0.067, 0.165, 0, 0.067, -0.165, 0
+    Part.SketchManager.CreateLine 0.067, -0.165, 0, -0.067, -0.165, 0
+    Part.SketchManager.CreateLine -0.067, -0.165, 0, -0.067, 0.165, 0
+    Part.SketchManager.AddToDB = False
+    Boss 0.228, 0.25, "Rocker housing"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0.042, 0.248, 0, 0.02
+    Part.SketchManager.CreateCircleByRadius -0.042, 0.248, 0, 0.02
+    Part.SketchManager.AddToDB = False
+    Boss -0.163, 0.163, "Cam domes"
+    Pl "Top Plane", 0.232, "CUT1"
+    Sk "CUT1"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine -0.061, 0.157, 0, 0.061, 0.157, 0
+    Part.SketchManager.CreateLine 0.061, 0.157, 0, 0.061, -0.157, 0
+    Part.SketchManager.CreateLine 0.061, -0.157, 0, -0.061, -0.157, 0
+    Part.SketchManager.CreateLine -0.061, -0.157, 0, -0.061, 0.157, 0
+    Part.SketchManager.AddToDB = False
+    CutMid 0.024, "Oil space"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0.042, 0.248, 0, 0.0165
+    Part.SketchManager.CreateCircleByRadius -0.042, 0.248, 0, 0.0165
+    Part.SketchManager.AddToDB = False
+    CutMid 0.314, "Dome bores"
+    Pl "Front Plane", -0.16, "CUT2"
+    Sk "CUT2"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0.042, 0.248, 0, 0.01
+    Part.SketchManager.CreateCircleByRadius -0.042, 0.248, 0, 0.01
+    Part.SketchManager.AddToDB = False
+    CutMid 0.02, "Cam seals"
+    AxisAt 0.042, 0.248, "CAM_A"
+    AxisAt -0.042, 0.248, "CAM_B"
+    FinV "Cam cover", "356.0-T6 Permanent Mold cast (SS)", 0.74, 0.08, 0.16, 488481.10, "-80.00,220.00,-169.00,80.00,268.00,169.00"
+End Sub
+
+Sub P_Cover_trim()
+    NewPart
+    Sk "Top Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine 0.008, 0.155, 0, 0.012, 0.155, 0
+    Part.SketchManager.CreateLine 0.012, 0.155, 0, 0.012, -0.155, 0
+    Part.SketchManager.CreateLine 0.012, -0.155, 0, 0.008, -0.155, 0
+    Part.SketchManager.CreateLine 0.008, -0.155, 0, 0.008, 0.155, 0
+    Part.SketchManager.CreateLine -0.012, 0.155, 0, -0.008, 0.155, 0
+    Part.SketchManager.CreateLine -0.008, 0.155, 0, -0.008, -0.155, 0
+    Part.SketchManager.CreateLine -0.008, -0.155, 0, -0.012, -0.155, 0
+    Part.SketchManager.CreateLine -0.012, -0.155, 0, -0.012, 0.155, 0
+    Part.SketchManager.AddToDB = False
+    Boss 0.25, 0.253, "Accent strips"
+    FinV "Cover trim", "6061 Alloy", 0.86, 0.61, 0.23, 7440.00, "-12.00,250.00,-155.00,12.00,253.00,155.00"
+End Sub
+
+Sub P_Ignition_rail()
+    NewPart
+    Sk "Top Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine -0.0075, 0.16, 0, 0.0075, 0.16, 0
+    Part.SketchManager.CreateLine 0.0075, 0.16, 0, 0.0075, -0.16, 0
+    Part.SketchManager.CreateLine 0.0075, -0.16, 0, -0.0075, -0.16, 0
+    Part.SketchManager.CreateLine -0.0075, -0.16, 0, -0.0075, 0.16, 0
+    Part.SketchManager.AddToDB = False
+    Boss 0.25, 0.255, "Rail"
+    Sk "Top Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0.11, 0, 0.011
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.011
+    Part.SketchManager.CreateCircleByRadius 0, -0.11, 0, 0.011
+    Part.SketchManager.AddToDB = False
+    Boss 0.255, 0.264, "Coil caps"
+    FinV "Ignition rail", "ABS", 0.24, 0.26, 0.32, 34263.58, "-11.00,250.00,-160.00,11.00,264.00,160.00"
+End Sub
+
+Sub P_Fastener()
+    NewPart
+    Sk "Top Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.006
+    Part.SketchManager.AddToDB = False
+    Boss 0.228, 0.23, "Washer"
+    Sk "Top Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine 0.005, 0, 0, 0.0025, -0.004330127, 0
+    Part.SketchManager.CreateLine 0.0025, -0.004330127, 0, -0.0025, -0.004330127, 0
+    Part.SketchManager.CreateLine -0.0025, -0.004330127, 0, -0.005, 0, 0
+    Part.SketchManager.CreateLine -0.005, 0, 0, -0.0025, 0.004330127, 0
+    Part.SketchManager.CreateLine -0.0025, 0.004330127, 0, 0.0025, 0.004330127, 0
+    Part.SketchManager.CreateLine 0.0025, 0.004330127, 0, 0.005, 0, 0
+    Part.SketchManager.AddToDB = False
+    fixOnly = True
+    Boss 0.23, 0.235, "Socket head"
+    Pl "Top Plane", 0.2335, "CUT1"
+    Sk "CUT1"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.002
+    Part.SketchManager.AddToDB = False
+    CutMid 0.003, "Socket"
+    FinV "Fastener", "AISI 4340 Steel, normalized", 0.7, 0.74, 0.78, 513.26, "-6.00,228.00,-6.00,6.00,235.00,6.00"
+End Sub
+
+Sub P_Piston()
+    NewPart
+    Sk "Top Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.0399
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.035
+    Part.SketchManager.AddToDB = False
+    Boss -0.024, 0.015, "Skirt"
+    Sk "Top Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.0399
+    Part.SketchManager.AddToDB = False
+    Boss 0.015, 0.022, "Crown"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.012
+    Part.SketchManager.AddToDB = False
+    Boss -0.036, -0.011, "Pin boss front"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.012
+    Part.SketchManager.AddToDB = False
+    Boss 0.011, 0.036, "Pin boss rear"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.008
+    Part.SketchManager.AddToDB = False
+    CutMid 0.09, "Pin bore"
+    FinV "Piston", "4032-T6", 0.7, 0.74, 0.78, 89678.59, "-39.90,-24.00,-39.90,39.90,22.00,39.90"
+End Sub
+
+Sub P_Piston_pin()
+    NewPart
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.008
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.0045
+    Part.SketchManager.AddToDB = False
+    Boss -0.037, 0.037, "Pin"
+    FinV "Piston pin", "AISI 4340 Steel, normalized", 0.62, 0.65, 0.7, 10170.91, "-8.00,-8.00,-37.00,8.00,8.00,37.00"
+End Sub
+
+Sub P_Rod()
+    NewPart
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.021
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.014
+    Part.SketchManager.AddToDB = False
+    Boss -0.009, 0.009, "Big end"
+    Sk "Top Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine -0.0075, 0.006, 0, 0.0075, 0.006, 0
+    Part.SketchManager.CreateLine 0.0075, 0.006, 0, 0.0075, -0.006, 0
+    Part.SketchManager.CreateLine 0.0075, -0.006, 0, -0.0075, -0.006, 0
+    Part.SketchManager.CreateLine -0.0075, -0.006, 0, -0.0075, 0.006, 0
+    Part.SketchManager.AddToDB = False
+    Boss 0.019, 0.1, "Beam"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0.11, 0, 0.013
+    Part.SketchManager.CreateCircleByRadius 0, 0.11, 0, 0.008
+    Part.SketchManager.AddToDB = False
+    Boss -0.009, 0.009, "Small end"
+    AxisAt 0, 0.11, "SMALL_END"
+    FinV "Rod", "AISI 4340 Steel, normalized", 0.86, 0.61, 0.23, 33691.22, "-21.00,-21.00,-9.00,21.00,123.00,9.00"
+End Sub
+
+Sub P_Crankshaft()
+    NewPart
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.046
+    Part.SketchManager.AddToDB = False
+    Boss -0.146, -0.132, "Counterweight 1F"
+    Pl "Front Plane", -0.139, "CUT1"
+    Sk "CUT1"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine 0.024803848, -0.054961524, 0, -0.035196152, 0.048961524, 0
+    Part.SketchManager.CreateLine -0.035196152, 0.048961524, 0, -0.081961524, 0.021961524, 0
+    Part.SketchManager.CreateLine -0.081961524, 0.021961524, 0, -0.021961524, -0.081961524, 0
+    Part.SketchManager.CreateLine -0.021961524, -0.081961524, 0, 0.024803848, -0.054961524, 0
+    Part.SketchManager.AddToDB = False
+    fixOnly = True
+    CutMid 0.014, "Relief 1F"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine 0.018660254, -0.012320508, 0, -0.001339746, 0.022320508, 0
+    Part.SketchManager.CreateLine -0.001339746, 0.022320508, 0, -0.032949673, 0.004070508, 0
+    Part.SketchManager.CreateLine -0.032949673, 0.004070508, 0, -0.012949673, -0.030570508, 0
+    Part.SketchManager.CreateLine -0.012949673, -0.030570508, 0, 0.018660254, -0.012320508, 0
+    Part.SketchManager.AddToDB = False
+    fixOnly = True
+    Boss -0.146, -0.132, "Web 1F"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius -0.022949673, -0.01325, 0, 0.02
+    Part.SketchManager.AddToDB = False
+    Boss -0.146, -0.132, "Pin boss 1F"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.046
+    Part.SketchManager.AddToDB = False
+    Boss -0.088, -0.074, "Counterweight 1R"
+    Pl "Front Plane", -0.081, "CUT2"
+    Sk "CUT2"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine 0.024803848, -0.054961524, 0, -0.035196152, 0.048961524, 0
+    Part.SketchManager.CreateLine -0.035196152, 0.048961524, 0, -0.081961524, 0.021961524, 0
+    Part.SketchManager.CreateLine -0.081961524, 0.021961524, 0, -0.021961524, -0.081961524, 0
+    Part.SketchManager.CreateLine -0.021961524, -0.081961524, 0, 0.024803848, -0.054961524, 0
+    Part.SketchManager.AddToDB = False
+    fixOnly = True
+    CutMid 0.014, "Relief 1R"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine 0.018660254, -0.012320508, 0, -0.001339746, 0.022320508, 0
+    Part.SketchManager.CreateLine -0.001339746, 0.022320508, 0, -0.032949673, 0.004070508, 0
+    Part.SketchManager.CreateLine -0.032949673, 0.004070508, 0, -0.012949673, -0.030570508, 0
+    Part.SketchManager.CreateLine -0.012949673, -0.030570508, 0, 0.018660254, -0.012320508, 0
+    Part.SketchManager.AddToDB = False
+    fixOnly = True
+    Boss -0.088, -0.074, "Web 1R"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius -0.022949673, -0.01325, 0, 0.02
+    Part.SketchManager.AddToDB = False
+    Boss -0.088, -0.074, "Pin boss 1R"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius -0.022949673, -0.01325, 0, 0.014
+    Part.SketchManager.AddToDB = False
+    Boss -0.132, -0.088, "Crankpin 1"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.046
+    Part.SketchManager.AddToDB = False
+    Boss -0.036, -0.022, "Counterweight 2F"
+    Pl "Front Plane", -0.029, "CUT3"
+    Sk "CUT3"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine -0.06, 0.006, 0, 0.06, 0.006, 0
+    Part.SketchManager.CreateLine 0.06, 0.006, 0, 0.06, 0.06, 0
+    Part.SketchManager.CreateLine 0.06, 0.06, 0, -0.06, 0.06, 0
+    Part.SketchManager.CreateLine -0.06, 0.06, 0, -0.06, 0.006, 0
+    Part.SketchManager.AddToDB = False
+    CutMid 0.014, "Relief 2F"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine -0.02, -0.01, 0, 0.02, -0.01, 0
+    Part.SketchManager.CreateLine 0.02, -0.01, 0, 0.02, 0.0265, 0
+    Part.SketchManager.CreateLine 0.02, 0.0265, 0, -0.02, 0.0265, 0
+    Part.SketchManager.CreateLine -0.02, 0.0265, 0, -0.02, -0.01, 0
+    Part.SketchManager.AddToDB = False
+    Boss -0.036, -0.022, "Web 2F"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0.0265, 0, 0.02
+    Part.SketchManager.AddToDB = False
+    Boss -0.036, -0.022, "Pin boss 2F"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.046
+    Part.SketchManager.AddToDB = False
+    Boss 0.022, 0.036, "Counterweight 2R"
+    Pl "Front Plane", 0.029, "CUT4"
+    Sk "CUT4"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine -0.06, 0.006, 0, 0.06, 0.006, 0
+    Part.SketchManager.CreateLine 0.06, 0.006, 0, 0.06, 0.06, 0
+    Part.SketchManager.CreateLine 0.06, 0.06, 0, -0.06, 0.06, 0
+    Part.SketchManager.CreateLine -0.06, 0.06, 0, -0.06, 0.006, 0
+    Part.SketchManager.AddToDB = False
+    CutMid 0.014, "Relief 2R"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine -0.02, -0.01, 0, 0.02, -0.01, 0
+    Part.SketchManager.CreateLine 0.02, -0.01, 0, 0.02, 0.0265, 0
+    Part.SketchManager.CreateLine 0.02, 0.0265, 0, -0.02, 0.0265, 0
+    Part.SketchManager.CreateLine -0.02, 0.0265, 0, -0.02, -0.01, 0
+    Part.SketchManager.AddToDB = False
+    Boss 0.022, 0.036, "Web 2R"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0.0265, 0, 0.02
+    Part.SketchManager.AddToDB = False
+    Boss 0.022, 0.036, "Pin boss 2R"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0.0265, 0, 0.014
+    Part.SketchManager.AddToDB = False
+    Boss -0.022, 0.022, "Crankpin 2"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.046
+    Part.SketchManager.AddToDB = False
+    Boss 0.074, 0.088, "Counterweight 3F"
+    Pl "Front Plane", 0.081, "CUT5"
+    Sk "CUT5"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine 0.035196152, 0.048961524, 0, -0.024803848, -0.054961524, 0
+    Part.SketchManager.CreateLine -0.024803848, -0.054961524, 0, 0.021961524, -0.081961524, 0
+    Part.SketchManager.CreateLine 0.021961524, -0.081961524, 0, 0.081961524, 0.021961524, 0
+    Part.SketchManager.CreateLine 0.081961524, 0.021961524, 0, 0.035196152, 0.048961524, 0
+    Part.SketchManager.AddToDB = False
+    fixOnly = True
+    CutMid 0.014, "Relief 3F"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine 0.001339746, 0.022320508, 0, -0.018660254, -0.012320508, 0
+    Part.SketchManager.CreateLine -0.018660254, -0.012320508, 0, 0.012949673, -0.030570508, 0
+    Part.SketchManager.CreateLine 0.012949673, -0.030570508, 0, 0.032949673, 0.004070508, 0
+    Part.SketchManager.CreateLine 0.032949673, 0.004070508, 0, 0.001339746, 0.022320508, 0
+    Part.SketchManager.AddToDB = False
+    fixOnly = True
+    Boss 0.074, 0.088, "Web 3F"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0.022949673, -0.01325, 0, 0.02
+    Part.SketchManager.AddToDB = False
+    Boss 0.074, 0.088, "Pin boss 3F"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.046
+    Part.SketchManager.AddToDB = False
+    Boss 0.132, 0.146, "Counterweight 3R"
+    Pl "Front Plane", 0.139, "CUT6"
+    Sk "CUT6"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine 0.035196152, 0.048961524, 0, -0.024803848, -0.054961524, 0
+    Part.SketchManager.CreateLine -0.024803848, -0.054961524, 0, 0.021961524, -0.081961524, 0
+    Part.SketchManager.CreateLine 0.021961524, -0.081961524, 0, 0.081961524, 0.021961524, 0
+    Part.SketchManager.CreateLine 0.081961524, 0.021961524, 0, 0.035196152, 0.048961524, 0
+    Part.SketchManager.AddToDB = False
+    fixOnly = True
+    CutMid 0.014, "Relief 3R"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine 0.001339746, 0.022320508, 0, -0.018660254, -0.012320508, 0
+    Part.SketchManager.CreateLine -0.018660254, -0.012320508, 0, 0.012949673, -0.030570508, 0
+    Part.SketchManager.CreateLine 0.012949673, -0.030570508, 0, 0.032949673, 0.004070508, 0
+    Part.SketchManager.CreateLine 0.032949673, 0.004070508, 0, 0.001339746, 0.022320508, 0
+    Part.SketchManager.AddToDB = False
+    fixOnly = True
+    Boss 0.132, 0.146, "Web 3R"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0.022949673, -0.01325, 0, 0.02
+    Part.SketchManager.AddToDB = False
+    Boss 0.132, 0.146, "Pin boss 3R"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0.022949673, -0.01325, 0, 0.014
+    Part.SketchManager.AddToDB = False
+    Boss 0.088, 0.132, "Crankpin 3"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.019
+    Part.SketchManager.AddToDB = False
+    Boss -0.184, -0.146, "Main journal 1"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.019
+    Part.SketchManager.AddToDB = False
+    Boss -0.074, -0.036, "Main journal 2"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.019
+    Part.SketchManager.AddToDB = False
+    Boss 0.036, 0.074, "Main journal 3"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.019
+    Part.SketchManager.AddToDB = False
+    Boss 0.146, 0.21, "Main journal 4 and output"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.012
+    Part.SketchManager.AddToDB = False
+    Boss -0.21, -0.184, "Nose"
+    AxisAt -0.022949673, -0.01325, "PIN_1"
+    AxisAt 0, 0.0265, "PIN_2"
+    AxisAt 0.022949673, -0.01325, "PIN_3"
+    FinV "Crankshaft", "AISI 4340 Steel, normalized", 0.62, 0.65, 0.7, 742008.43, "-46.00,-46.00,-210.00,46.00,46.50,210.00"
+End Sub
+
+Sub P_Timing_plate()
+    NewPart
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.065
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.0195
+    Part.SketchManager.AddToDB = False
+    Boss -0.183, -0.173, "Seal carrier"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0.051, 0, 0, 0.006
+    Part.SketchManager.CreateCircleByRadius 0.036062446, 0.036062446, 0, 0.006
+    Part.SketchManager.CreateCircleByRadius 0, 0.051, 0, 0.006
+    Part.SketchManager.CreateCircleByRadius -0.036062446, 0.036062446, 0, 0.006
+    Part.SketchManager.CreateCircleByRadius -0.051, 0, 0, 0.006
+    Part.SketchManager.CreateCircleByRadius -0.036062446, -0.036062446, 0, 0.006
+    Part.SketchManager.CreateCircleByRadius 0, -0.051, 0, 0.006
+    Part.SketchManager.CreateCircleByRadius 0.036062446, -0.036062446, 0, 0.006
+    Part.SketchManager.AddToDB = False
+    Boss -0.189, -0.183, "Bosses"
+    FinV "Timing plate", "6061 Alloy", 0.7, 0.74, 0.78, 126215.06, "-65.00,-65.00,-189.00,65.00,65.00,-173.00"
+End Sub
+
+Sub P_Damper()
+    NewPart
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.039
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.012
+    Part.SketchManager.AddToDB = False
+    Boss -0.208, -0.185, "Hub"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.044
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.038
+    Part.SketchManager.AddToDB = False
+    Boss -0.207, -0.204, "Rib 1"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.044
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.038
+    Part.SketchManager.AddToDB = False
+    Boss -0.201, -0.198, "Rib 2"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.044
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.038
+    Part.SketchManager.AddToDB = False
+    Boss -0.195, -0.192, "Rib 3"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.044
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.038
+    Part.SketchManager.AddToDB = False
+    Boss -0.189, -0.186, "Rib 4"
+    FinV "Damper", "Ductile Iron", 0.24, 0.26, 0.32, 115142.51, "-44.00,-44.00,-208.00,44.00,44.00,-185.00"
+End Sub
+
+Sub P_Flywheel()
+    NewPart
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.064
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.019
+    Part.SketchManager.AddToDB = False
+    Boss 0.18, 0.204, "Hub"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.076
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.063
+    Part.SketchManager.AddToDB = False
+    Boss 0.176, 0.208, "Rim"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0.076, 0, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius 0.074845389, 0.013197262, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius 0.071416639, 0.025993531, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius 0.065817931, 0.038, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius 0.058219378, 0.048851858, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius 0.048851858, 0.058219378, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius 0.038, 0.065817931, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius 0.025993531, 0.071416639, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius 0.013197262, 0.074845389, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius 0, 0.076, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius -0.013197262, 0.074845389, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius -0.025993531, 0.071416639, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius -0.038, 0.065817931, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius -0.048851858, 0.058219378, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius -0.058219378, 0.048851858, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius -0.065817931, 0.038, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius -0.071416639, 0.025993531, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius -0.074845389, 0.013197262, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius -0.076, 0, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius -0.074845389, -0.013197262, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius -0.071416639, -0.025993531, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius -0.065817931, -0.038, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius -0.058219378, -0.048851858, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius -0.048851858, -0.058219378, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius -0.038, -0.065817931, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius -0.025993531, -0.071416639, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius -0.013197262, -0.074845389, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius 0, -0.076, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius 0.013197262, -0.074845389, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius 0.025993531, -0.071416639, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius 0.038, -0.065817931, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius 0.048851858, -0.058219378, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius 0.058219378, -0.048851858, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius 0.065817931, -0.038, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius 0.071416639, -0.025993531, 0, 0.003
+    Part.SketchManager.CreateCircleByRadius 0.074845389, -0.013197262, 0, 0.003
+    Part.SketchManager.AddToDB = False
+    Boss 0.184, 0.2, "Trigger lugs"
+    FinV "Flywheel", "AISI 4340 Steel, normalized", 0.24, 0.26, 0.32, 461907.47, "-79.00,-79.00,176.00,79.00,79.00,208.00"
+End Sub
+
+Sub P_Camshaft()
+    NewPart
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.01
+    Part.SketchManager.AddToDB = False
+    Boss -0.192, 0.154, "Shaft"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.012
+    Part.SketchManager.AddToDB = False
+    Boss -0.134, -0.122, "Lobe base 1F"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0.008, 0, 0.0075
+    Part.SketchManager.AddToDB = False
+    Boss -0.134, -0.122, "Lobe nose 1F"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.012
+    Part.SketchManager.AddToDB = False
+    Boss -0.098, -0.086, "Lobe base 1R"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0.008, 0, 0.0075
+    Part.SketchManager.AddToDB = False
+    Boss -0.098, -0.086, "Lobe nose 1R"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.012
+    Part.SketchManager.AddToDB = False
+    Boss -0.024, -0.012, "Lobe base 2F"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius -0.006928203, -0.004, 0, 0.0075
+    Part.SketchManager.AddToDB = False
+    Boss -0.024, -0.012, "Lobe nose 2F"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.012
+    Part.SketchManager.AddToDB = False
+    Boss 0.012, 0.024, "Lobe base 2R"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius -0.006928203, -0.004, 0, 0.0075
+    Part.SketchManager.AddToDB = False
+    Boss 0.012, 0.024, "Lobe nose 2R"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.012
+    Part.SketchManager.AddToDB = False
+    Boss 0.086, 0.098, "Lobe base 3F"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0.006928203, -0.004, 0, 0.0075
+    Part.SketchManager.AddToDB = False
+    Boss 0.086, 0.098, "Lobe nose 3F"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.012
+    Part.SketchManager.AddToDB = False
+    Boss 0.122, 0.134, "Lobe base 3R"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0.006928203, -0.004, 0, 0.0075
+    Part.SketchManager.AddToDB = False
+    Boss 0.122, 0.134, "Lobe nose 3R"
+    FinV "Camshaft", "AISI 4340 Steel, normalized", 0.62, 0.65, 0.7, 121604.47, "-14.43,-12.00,-192.00,14.43,15.50,154.00"
+End Sub
+
+Sub P_Cam_pulley()
+    NewPart
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.037
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.01
+    Part.SketchManager.AddToDB = False
+    Boss -0.186, -0.172, "Disc"
+    Pl "Front Plane", -0.179, "CUT1"
+    Sk "CUT1"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0.022, 0, 0, 0.007
+    Part.SketchManager.CreateCircleByRadius 0.015556349, 0.015556349, 0, 0.007
+    Part.SketchManager.CreateCircleByRadius 0, 0.022, 0, 0.007
+    Part.SketchManager.CreateCircleByRadius -0.015556349, 0.015556349, 0, 0.007
+    Part.SketchManager.CreateCircleByRadius -0.022, 0, 0, 0.007
+    Part.SketchManager.CreateCircleByRadius -0.015556349, -0.015556349, 0, 0.007
+    Part.SketchManager.CreateCircleByRadius 0, -0.022, 0, 0.007
+    Part.SketchManager.CreateCircleByRadius 0.015556349, -0.015556349, 0, 0.007
+    Part.SketchManager.AddToDB = False
+    CutMid 0.022, "Lightening holes"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.039
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.036
+    Part.SketchManager.AddToDB = False
+    Boss -0.189, -0.17, "Rim"
+    FinV "Cam pulley", "6061 Alloy", 0.86, 0.61, 0.23, 48792.08, "-39.00,-39.00,-189.00,39.00,39.00,-170.00"
+End Sub
+
+Sub P_Plenum()
+    NewPart
+    Sk "Top Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine -0.066, 0.162, 0, 0.066, 0.162, 0
+    Part.SketchManager.CreateLine 0.066, 0.162, 0, 0.066, -0.162, 0
+    Part.SketchManager.CreateLine 0.066, -0.162, 0, -0.066, -0.162, 0
+    Part.SketchManager.CreateLine -0.066, -0.162, 0, -0.066, 0.162, 0
+    Part.SketchManager.AddToDB = False
+    Boss 0.261629509, 0.306629509, "Air chest"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0.306629509, 0, 0.065
+    Part.SketchManager.AddToDB = False
+    Boss -0.162, 0.162, "Collector"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0.306629509, 0, 0.035
+    Part.SketchManager.AddToDB = False
+    Boss -0.212, -0.16, "Inlet"
+    Pl "Top Plane", 0.246629509, "CUT1"
+    Sk "CUT1"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine -0.07, 0.165, 0, 0.07, 0.165, 0
+    Part.SketchManager.CreateLine 0.07, 0.165, 0, 0.07, -0.165, 0
+    Part.SketchManager.CreateLine 0.07, -0.165, 0, -0.07, -0.165, 0
+    Part.SketchManager.CreateLine -0.07, -0.165, 0, -0.07, 0.165, 0
+    Part.SketchManager.AddToDB = False
+    CutMid 0.03, "Flat underside"
+    Pl "Top Plane", 0.286629509, "CUT2"
+    Sk "CUT2"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine -0.061, 0.157, 0, 0.061, 0.157, 0
+    Part.SketchManager.CreateLine 0.061, 0.157, 0, 0.061, -0.157, 0
+    Part.SketchManager.CreateLine 0.061, -0.157, 0, -0.061, -0.157, 0
+    Part.SketchManager.CreateLine -0.061, -0.157, 0, -0.061, 0.157, 0
+    Part.SketchManager.AddToDB = False
+    CutMid 0.04, "Chest cavity"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0.306629509, 0, 0.06
+    Part.SketchManager.AddToDB = False
+    CutMid 0.314, "Collector cavity"
+    Pl "Front Plane", -0.1825, "CUT3"
+    Sk "CUT3"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0.306629509, 0, 0.03
+    Part.SketchManager.AddToDB = False
+    CutMid 0.065, "Inlet bore"
+    Sk "Top Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateLine -0.066, 0.162, 0, 0.066, 0.162, 0
+    Part.SketchManager.CreateLine 0.066, 0.162, 0, 0.066, -0.162, 0
+    Part.SketchManager.CreateLine 0.066, -0.162, 0, -0.066, -0.162, 0
+    Part.SketchManager.CreateLine -0.066, -0.162, 0, -0.066, 0.162, 0
+    Part.SketchManager.AddToDB = False
+    Boss 0.261629509, 0.266629509, "Floor"
+    Pl "Top Plane", 0.264129509, "CUT4"
+    Sk "CUT4"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0.037781746, 0.099, 0, 0.017
+    Part.SketchManager.CreateCircleByRadius 0.037781746, -0.011, 0, 0.017
+    Part.SketchManager.CreateCircleByRadius 0.037781746, -0.121, 0, 0.017
+    Part.SketchManager.CreateCircleByRadius -0.037781746, 0.121, 0, 0.017
+    Part.SketchManager.CreateCircleByRadius -0.037781746, 0.011, 0, 0.017
+    Part.SketchManager.CreateCircleByRadius -0.037781746, -0.099, 0, 0.017
+    Part.SketchManager.AddToDB = False
+    CutMid 0.015, "Runner holes"
+    FinV "Plenum", "ABS", 0.24, 0.26, 0.32, 776551.03, "-66.00,261.63,-212.00,66.00,371.63,162.00"
+End Sub
+
+Sub P_Velocity_stack()
+    NewPart
+    Sk "Top Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.017
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.014
+    Part.SketchManager.AddToDB = False
+    Boss 0, 0.045, "Runner"
+    Sk "Top Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.021
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.016
+    Part.SketchManager.AddToDB = False
+    Boss 0.038, 0.045, "Lip"
+    FinV "Velocity stack", "6061 Alloy", 0.7, 0.74, 0.78, 16490.22, "-21.00,0.00,-21.00,21.00,45.00,21.00"
+End Sub
+
+Sub P_Inlet_elbow()
+    NewPart
+    Sk "Right Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0.2, 0, 0.017
+    Part.SketchManager.CreateCircleByRadius 0, 0.2, 0, 0.014
+    Part.SketchManager.AddToDB = False
+    Boss -0.13, -0.08, "Runner"
+    Sk "Right Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0.2, 0, 0.02
+    Part.SketchManager.CreateCircleByRadius 0, 0.2, 0, 0.0165
+    Part.SketchManager.AddToDB = False
+    Boss -0.086, -0.08, "Flange"
+    Pl "Right Plane", -0.13, "BEND_START"
+    Sk "BEND_START"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0.2, 0, 0.017
+    Part.SketchManager.CreateCircleByRadius 0, 0.2, 0, 0.014
+    Part.SketchManager.CreateCenterLine -0.03, 0.24, 0, 0.03, 0.24, 0
+    Part.SketchManager.AddToDB = False
+    Bend 45, "Bend 45 deg"
+    FinV "Inlet elbow", "6061 Alloy", 0.7, 0.74, 0.78, 25879.44, "-170.31,180.00,-20.00,-80.00,223.74,20.00"
+End Sub
+
+Sub P_Header_R()
+    NewPart
+    Sk "Right Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0.099, 0.2, 0, 0.018
+    Part.SketchManager.CreateCircleByRadius -0.011, 0.2, 0, 0.018
+    Part.SketchManager.CreateCircleByRadius -0.121, 0.2, 0, 0.018
+    Part.SketchManager.AddToDB = False
+    Boss 0.08, 0.15, "Primaries"
+    Sk "Right Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0.099, 0.2, 0, 0.02
+    Part.SketchManager.CreateCircleByRadius -0.011, 0.2, 0, 0.02
+    Part.SketchManager.CreateCircleByRadius -0.121, 0.2, 0, 0.02
+    Part.SketchManager.AddToDB = False
+    Boss 0.08, 0.087, "Port flanges"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0.15, 0.2, 0, 0.018
+    Part.SketchManager.AddToDB = False
+    Boss -0.127, 0.334, "Log"
+    Sk "Right Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius -0.316, 0.2, 0, 0.018
+    Part.SketchManager.AddToDB = False
+    Boss -0.11, 0.15, "Riser"
+    Sk "Right Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius -0.316, 0.2, 0, 0.026
+    Part.SketchManager.AddToDB = False
+    Boss -0.11, -0.103, "Riser flange"
+    Pl "Right Plane", 0.1125, "CUT1"
+    Sk "CUT1"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0.099, 0.2, 0, 0.015
+    Part.SketchManager.CreateCircleByRadius -0.011, 0.2, 0, 0.015
+    Part.SketchManager.CreateCircleByRadius -0.121, 0.2, 0, 0.015
+    Part.SketchManager.AddToDB = False
+    CutMid 0.075, "Primary bores"
+    Pl "Front Plane", 0.104, "CUT2"
+    Sk "CUT2"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0.15, 0.2, 0, 0.015
+    Part.SketchManager.AddToDB = False
+    CutMid 0.454, "Log bore"
+    Pl "Right Plane", 0.0175, "CUT3"
+    Sk "CUT3"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius -0.316, 0.2, 0, 0.015
+    Part.SketchManager.AddToDB = False
+    CutMid 0.265, "Riser bore"
+    FinV "Header R", "AISI 304", 0.67, 0.45, 0.31, 281052.33, "-110.00,174.00,-127.00,168.00,226.00,342.00"
+End Sub
+
+Sub P_Header_L()
+    NewPart
+    Sk "Right Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0.121, 0.2, 0, 0.018
+    Part.SketchManager.CreateCircleByRadius 0.011, 0.2, 0, 0.018
+    Part.SketchManager.CreateCircleByRadius -0.099, 0.2, 0, 0.018
+    Part.SketchManager.AddToDB = False
+    Boss -0.15, -0.08, "Primaries"
+    Sk "Right Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0.121, 0.2, 0, 0.02
+    Part.SketchManager.CreateCircleByRadius 0.011, 0.2, 0, 0.02
+    Part.SketchManager.CreateCircleByRadius -0.099, 0.2, 0, 0.02
+    Part.SketchManager.AddToDB = False
+    Boss -0.087, -0.08, "Port flanges"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius -0.15, 0.2, 0, 0.018
+    Part.SketchManager.AddToDB = False
+    Boss -0.149, 0.334, "Log"
+    Sk "Right Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius -0.316, 0.2, 0, 0.018
+    Part.SketchManager.AddToDB = False
+    Boss -0.15, 0.11, "Riser"
+    Sk "Right Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius -0.316, 0.2, 0, 0.026
+    Part.SketchManager.AddToDB = False
+    Boss 0.103, 0.11, "Riser flange"
+    Pl "Right Plane", -0.1125, "CUT1"
+    Sk "CUT1"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0.121, 0.2, 0, 0.015
+    Part.SketchManager.CreateCircleByRadius 0.011, 0.2, 0, 0.015
+    Part.SketchManager.CreateCircleByRadius -0.099, 0.2, 0, 0.015
+    Part.SketchManager.AddToDB = False
+    CutMid 0.075, "Primary bores"
+    Pl "Front Plane", 0.093, "CUT2"
+    Sk "CUT2"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius -0.15, 0.2, 0, 0.015
+    Part.SketchManager.AddToDB = False
+    CutMid 0.476, "Log bore"
+    Pl "Right Plane", -0.0175, "CUT3"
+    Sk "CUT3"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius -0.316, 0.2, 0, 0.015
+    Part.SketchManager.AddToDB = False
+    CutMid 0.265, "Riser bore"
+    FinV "Header L", "AISI 304", 0.67, 0.45, 0.31, 287894.72, "-168.00,174.00,-149.00,110.00,226.00,342.00"
+End Sub
+
+Sub P_Turbine_housing()
+    NewPart
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.066
+    Part.SketchManager.AddToDB = False
+    Boss -0.026, 0.026, "Scroll"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.031
+    Part.SketchManager.AddToDB = False
+    Boss 0.026, 0.084, "Outlet"
+    Sk "Right Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.018
+    Part.SketchManager.AddToDB = False
+    Boss 0.04, 0.09, "Inlet R"
+    Sk "Right Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.026
+    Part.SketchManager.AddToDB = False
+    Boss 0.083, 0.09, "Inlet R flange"
+    Sk "Top Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.018
+    Part.SketchManager.AddToDB = False
+    Boss -0.09, -0.04, "Inlet L"
+    Sk "Top Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.026
+    Part.SketchManager.AddToDB = False
+    Boss -0.09, -0.083, "Inlet L flange"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.045
+    Part.SketchManager.AddToDB = False
+    CutMid 0.036, "Scroll cavity"
+    Pl "Front Plane", 0.05, "CUT1"
+    Sk "CUT1"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.026
+    Part.SketchManager.AddToDB = False
+    CutMid 0.08, "Outlet bore"
+    Pl "Right Plane", 0.0625, "CUT2"
+    Sk "CUT2"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.015
+    Part.SketchManager.AddToDB = False
+    CutMid 0.065, "Inlet R bore"
+    Pl "Top Plane", -0.0625, "CUT3"
+    Sk "CUT3"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.015
+    Part.SketchManager.AddToDB = False
+    CutMid 0.065, "Inlet L bore"
+    FinV "Turbine housing", "Cast Alloy Steel", 0.67, 0.45, 0.31, 518617.04, "-66.00,-90.00,-26.00,90.00,66.00,84.00"
+End Sub
+
+Sub P_Compressor()
+    NewPart
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.028
+    Part.SketchManager.AddToDB = False
+    Boss -0.056, -0.026, "Bearing housing"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.06
+    Part.SketchManager.AddToDB = False
+    Boss -0.094, -0.054, "Volute"
+    Sk "Front Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.037
+    Part.SketchManager.AddToDB = False
+    Boss -0.126, -0.092, "Bellmouth"
+    Sk "Top Plane"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0.074, 0, 0.017
+    Part.SketchManager.AddToDB = False
+    Boss 0.04, 0.095, "Outlet"
+    Pl "Front Plane", -0.1, "CUT1"
+    Sk "CUT1"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0, 0, 0.029
+    Part.SketchManager.AddToDB = False
+    CutMid 0.06, "Inlet bore"
+    Pl "Top Plane", 0.055, "CUT2"
+    Sk "CUT2"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.CreateCircleByRadius 0, 0.074, 0, 0.013
+    Part.SketchManager.AddToDB = False
+    CutMid 0.09, "Outlet bore"
+    FinV "Compressor", "356.0-T6 Permanent Mold cast (SS)", 0.7, 0.74, 0.78, 504914.67, "-60.00,-60.00,-126.00,60.00,95.00,-26.00"
+End Sub
+
+Sub main()
+    Set swApp = Application.SldWorks
+    On Error GoTo bad
+    swApp.SetUserPreferenceToggle 8, False
+    swApp.CloseAllDocuments True
+    L "--- parts"
+    Call P_Crankcase
+    Call P_Barrel
+    Call P_Cylinder_head
+    Call P_Cam_cover
+    Call P_Cover_trim
+    Call P_Ignition_rail
+    Call P_Fastener
+    Call P_Piston
+    Call P_Piston_pin
+    Call P_Rod
+    Call P_Crankshaft
+    Call P_Timing_plate
+    Call P_Damper
+    Call P_Flywheel
+    Call P_Camshaft
+    Call P_Cam_pulley
+    Call P_Plenum
+    Call P_Velocity_stack
+    Call P_Inlet_elbow
+    Call P_Header_R
+    Call P_Header_L
+    Call P_Turbine_housing
+    Call P_Compressor
+    swApp.CloseAllDocuments True
+    L "done"
+    Exit Sub
+bad:
+    L "ERR " & Err.Number & " " & Err.Description
+End Sub

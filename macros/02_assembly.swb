@@ -1,0 +1,411 @@
+Dim swApp As Object
+Dim Part As Object
+Dim boolstatus As Boolean
+Dim lf As Integer
+Dim fixOnly As Boolean
+Dim kn(0 To 99) As String
+Dim kg(0 To 99) As String
+Dim kx(0 To 1599) As Double
+Dim kc As Long
+Const ROOT = "C:\Apex-V6\"
+Const TP = "C:\ProgramData\SolidWorks\SOLIDWORKS 2026\templates\Part.prtdot"
+Const TA = "C:\ProgramData\SolidWorks\SOLIDWORKS 2026\templates\Assembly.asmdot"
+
+Sub L(s As String)
+    lf = FreeFile
+    Open ROOT & "macros\log.txt" For Append As #lf
+    Print #lf, Format(Now, "hh:nn:ss") & " " & s
+    Close #lf
+End Sub
+
+Sub NewPart()
+    Set Part = swApp.NewDocument(TP, 0, 0, 0)
+    Part.Extension.SetUserPreferenceInteger 263, 0, 5
+    AxisAt 0, 0, "AXIS_Z"
+End Sub
+
+Sub Sk(pl As String)
+    Part.ClearSelection2 True
+    boolstatus = Part.Extension.SelectByID2(pl, "PLANE", 0, 0, 0, False, 0, Nothing, 0)
+    If Not boolstatus Then L "  ! plane not found " & pl
+    Part.SketchManager.InsertSketch True
+    Part.ClearSelection2 True
+End Sub
+
+Sub Def()
+    ' small sketches are dimensioned from the origin; large repeated ones are fixed in place
+    Dim n As Long, v As Variant
+    Part.ClearSelection2 True
+    v = Part.SketchManager.ActiveSketch.GetSketchSegments
+    n = UBound(v) + 1
+    If n <= 8 And Not fixOnly Then
+        boolstatus = Part.Extension.SelectByID2("Point1@Origin", "EXTSKETCHPOINT", 0, 0, 0, True, 6, Nothing, 0)
+        n = Part.SketchManager.FullyDefineSketch(True, True, 1023, True, 1, Nothing, 1, Nothing, 1, 1)
+    End If
+    If Part.SketchManager.ActiveSketch.GetConstrainedStatus <> 3 Then
+        Part.ClearSelection2 True
+        Part.Extension.SelectAll
+        Part.SketchAddConstraints "sgFIXED"
+    End If
+    fixOnly = False
+    If Part.SketchManager.ActiveSketch.GetConstrainedStatus <> 3 Then L "  sketch not fully defined"
+    Part.ClearSelection2 True
+End Sub
+
+Sub Pl(base As String, d As Double, nm As String)
+    Dim f As Object, c As Long
+    Part.ClearSelection2 True
+    boolstatus = Part.Extension.SelectByID2(base, "PLANE", 0, 0, 0, False, 0, Nothing, 0)
+    c = 8
+    If d < 0 Then c = 8 + 256
+    Set f = Part.FeatureManager.InsertRefPlane(c, Abs(d), 0, 0, 0, 0)
+    If f Is Nothing Then
+        L "  ! plane failed " & nm
+    Else
+        f.Name = nm
+    End If
+    Part.ClearSelection2 True
+End Sub
+
+Sub AxisAt(x As Double, y As Double, nm As String)
+    ' axis parallel to Z through (x, y)
+    Dim a As String, b As String, f As Object
+    a = "Right Plane": b = "Top Plane"
+    If Abs(x) > 0.0000001 Then a = nm & "_X": Pl "Right Plane", x, a
+    If Abs(y) > 0.0000001 Then b = nm & "_Y": Pl "Top Plane", y, b
+    Part.ClearSelection2 True
+    Part.Extension.SelectByID2 a, "PLANE", 0, 0, 0, False, 0, Nothing, 0
+    Part.Extension.SelectByID2 b, "PLANE", 0, 0, 0, True, 0, Nothing, 0
+    boolstatus = Part.InsertAxis2(True)
+    Set f = Part.FeatureByPositionReverse(0)
+    f.Name = nm
+    If Not boolstatus Then L "  ! axis failed " & nm
+    Part.ClearSelection2 True
+End Sub
+
+Sub Boss(a As Double, b As Double, nm As String)
+    Dim f As Object, t0 As Long
+    Def
+    If Abs(a) > 0.0000001 Then t0 = 3 Else t0 = 0
+    Set f = Part.FeatureManager.FeatureExtrusion3(True, False, False, 0, 0, b - a, 0, False, False, False, False, 0, 0, False, False, False, False, True, True, True, t0, Abs(a), a < 0)
+    If f Is Nothing Then
+        L "  ! boss failed " & nm
+    Else
+        f.Name = nm
+    End If
+End Sub
+
+Sub CutMid(d As Double, nm As String)
+    ' cut by d, centred on the sketch plane
+    Dim f As Object
+    Def
+    Set f = Part.FeatureManager.FeatureCut4(True, False, False, 6, 0, d, 0, False, False, False, False, 0, 0, False, False, False, False, False, True, True, True, True, False, 0, 0, False, False)
+    If f Is Nothing Then
+        L "  ! cut failed " & nm
+    Else
+        f.Name = nm
+    End If
+End Sub
+
+Sub HidePl()
+    Dim f As Object
+    Set f = Part.FirstFeature
+    Do While Not f Is Nothing
+        If f.GetTypeName2 = "RefPlane" Or f.GetTypeName2 = "RefAxis" Then
+            f.Select2 False, 0
+            Part.BlankRefGeom
+        End If
+        Set f = f.GetNextFeature
+    Loop
+    Part.ClearSelection2 True
+End Sub
+
+Sub A(n As String, g As String, t As String)
+    ' queue one component: part, group, 3x3 rotation, position in metres, scale
+    Dim v As Variant, i As Long
+    v = Split(t, ",")
+    kn(kc) = n: kg(kc) = g
+    For i = 0 To 15: kx(kc * 16 + i) = Val(v(i)): Next i
+    kc = kc + 1
+End Sub
+
+Sub M(c1 As String, p1 As String, c2 As String, p2 As String, kind As String)
+    Dim e As Long, b1 As Boolean, b2 As Boolean, mt As Object
+    Part.ClearSelection2 True
+    b1 = Part.Extension.SelectByID2(p1 & "@" & c1 & "@Apex V6", kind, 0, 0, 0, False, 1, Nothing, 0)
+    b2 = Part.Extension.SelectByID2(p2 & "@" & c2 & "@Apex V6", kind, 0, 0, 0, True, 1, Nothing, 0)
+    Set mt = Part.AddMate5(0, IIf(kind = "AXIS", 2, 0), False, 0, 0, 0, 0, 0, 0, 0, 0, False, False, 0, e)
+    If mt Is Nothing Or Not b1 Or Not b2 Then L "  ! mate " & c1 & "." & p1 & " to " & c2 & "." & p2 & " sel " & b1 & b2 & " err " & e
+    Part.ClearSelection2 True
+End Sub
+
+Function CylFace(nm As String, r As Double) As Object
+    ' cylindrical face of a component with the given radius, centred on its own axis
+    Dim bd As Variant, fs As Variant, i As Long, p As Variant, info As Variant
+    bd = Part.GetComponentByName(nm).GetBodies3(0, info)
+    fs = bd(0).GetFaces
+    For i = 0 To UBound(fs)
+        If fs(i).GetSurface.IsCylinder Then
+            p = fs(i).GetSurface.CylinderParams
+            If Abs(p(6) - r) < 0.0000001 And Abs(p(0)) + Abs(p(1)) < 0.0000001 Then
+                Set CylFace = fs(i)
+                Exit Function
+            End If
+        End If
+    Next i
+    L "  ! no face " & nm
+End Function
+
+Sub Gear(c As String)
+    ' camshaft turns once for two turns of the crank, same direction (belt drive)
+    Dim e As Long, mt As Object, sd As Object, b1 As Boolean, b2 As Boolean
+    Part.ClearSelection2 True
+    Set sd = Part.SelectionManager.CreateSelectData
+    sd.Mark = 1
+    b1 = CylFace("Crankshaft-1", 0.019).Select4(False, sd)
+    b2 = CylFace(c, 0.01).Select4(True, sd)
+    Set mt = Part.AddMate5(10, 2, True, 0, 0, 0, 0.001, 0.002, 0, 0, 0, False, False, 0, e)
+    L "  gear mate " & c & " " & CStr(Not (mt Is Nothing)) & " sel " & b1 & b2 & " err " & e
+    Part.ClearSelection2 True
+End Sub
+
+Sub Place1()
+    A "Crankshaft", "crank", "1,0,0,-0,1,0,0,-0,1,0,0,0,1,0,0,0"
+    A "Damper", "crank", "1,0,0,-0,1,0,0,-0,1,0,0,0,1,0,0,0"
+    A "Flywheel", "crank", "1,0,0,-0,1,0,0,-0,1,0,0,0,1,0,0,0"
+    A "Crankcase", "static", "1,0,0,-0,1,0,0,-0,1,0,0,0,1,0,0,0"
+    A "Timing plate", "static", "1,0,0,-0,1,0,0,-0,1,0,0,0,1,0,0,0"
+    A "Plenum", "static", "1,0,0,-0,1,0,0,-0,1,0,0,0,1,0,0,0"
+    A "Turbine housing", "static", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,0,0.282842712,0.316000000,1,0,0,0"
+    A "Compressor", "static", "1,0,0,-0,1,0,0,-0,1,0,0.282842712,0.316000000,1,0,0,0"
+    A "Cylinder head", "static", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,0,0,0.011000000,1,0,0,0"
+    A "Cam cover", "static", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,0,0,0.011000000,1,0,0,0"
+    A "Cover trim", "static", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,0,0,0.011000000,1,0,0,0"
+    A "Ignition rail", "static", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,0,0,0.011000000,1,0,0,0"
+    A "Fastener", "static", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,-0.051972348,0.051972348,-0.139000000,1,0,0,0"
+    A "Fastener", "static", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,-0.051972348,0.051972348,-0.064000000,1,0,0,0"
+    A "Fastener", "static", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,-0.051972348,0.051972348,0.011000000,1,0,0,0"
+    A "Fastener", "static", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,-0.051972348,0.051972348,0.086000000,1,0,0,0"
+    A "Fastener", "static", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,-0.051972348,0.051972348,0.161000000,1,0,0,0"
+    A "Fastener", "static", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,0.051972348,-0.051972348,-0.139000000,1,0,0,0"
+    A "Fastener", "static", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,0.051972348,-0.051972348,-0.064000000,1,0,0,0"
+    A "Fastener", "static", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,0.051972348,-0.051972348,0.011000000,1,0,0,0"
+    A "Fastener", "static", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,0.051972348,-0.051972348,0.086000000,1,0,0,0"
+    A "Fastener", "static", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,0.051972348,-0.051972348,0.161000000,1,0,0,0"
+    A "Header R", "static", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,0,0,0,1,0,0,0"
+    A "Camshaft", "cam", "1,0,0,-0,1,0,0,-0,1,0.145663997,0.205060967,0.011000000,1,0,0,0"
+    A "Cam pulley", "cam", "1,0,0,-0,1,0,0,-0,1,0.145663997,0.205060967,0.011000000,1,0,0,0"
+    A "Camshaft", "cam", "1,0,0,-0,1,0,0,-0,1,0.205060967,0.145663997,0.011000000,1,0,0,0"
+    A "Cam pulley", "cam", "1,0,0,-0,1,0,0,-0,1,0.205060967,0.145663997,0.011000000,1,0,0,0"
+    A "Barrel", "static", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,0,0,-0.099000000,1,0,0,0"
+    A "Rod", "train", "0.661641490,-0.749820337,0,0.749820337,0.661641490,0,-0,0,1,-0.022949673,-0.013250000,-0.099000000,1,0,0,0"
+    A "Piston", "train", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,0.059530564,0.059530564,-0.099000000,1,0,0,0"
+End Sub
+
+Sub Place2()
+    A "Piston pin", "train", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,0.059530564,0.059530564,-0.099000000,1,0,0,0"
+    A "Inlet elbow", "static", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,0,0,-0.099000000,1,0,0,0"
+    A "Velocity stack", "static", "1,0,0,-0,1,0,0,-0,1,0.037781746,0.261629509,-0.099000000,1,0,0,0"
+    A "Barrel", "static", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,0,0,0.011000000,1,0,0,0"
+    A "Rod", "train", "0.576317083,-0.817226174,0,0.817226174,0.576317083,0,-0,0,1,0,0.026500000,0.011000000,1,0,0,0"
+    A "Piston", "train", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,0.089894879,0.089894879,0.011000000,1,0,0,0"
+    A "Piston pin", "train", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,0.089894879,0.089894879,0.011000000,1,0,0,0"
+    A "Inlet elbow", "static", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,0,0,0.011000000,1,0,0,0"
+    A "Velocity stack", "static", "1,0,0,-0,1,0,0,-0,1,0.037781746,0.261629509,0.011000000,1,0,0,0"
+    A "Barrel", "static", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,0,0,0.121000000,1,0,0,0"
+    A "Rod", "train", "0.852239601,-0.523151663,0,0.523151663,0.852239601,0,-0,0,1,0.022949673,-0.013250000,0.121000000,1,0,0,0"
+    A "Piston", "train", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,0.080496356,0.080496356,0.121000000,1,0,0,0"
+    A "Piston pin", "train", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,0.080496356,0.080496356,0.121000000,1,0,0,0"
+    A "Inlet elbow", "static", "0.707106781,-0.707106781,0,0.707106781,0.707106781,0,-0,0,1,0,0,0.121000000,1,0,0,0"
+    A "Velocity stack", "static", "1,0,0,-0,1,0,0,-0,1,0.037781746,0.261629509,0.121000000,1,0,0,0"
+    A "Cylinder head", "static", "0.707106781,0.707106781,0,-0.707106781,0.707106781,0,0,-0,1,0,0,-0.011000000,1,0,0,0"
+    A "Cam cover", "static", "0.707106781,0.707106781,0,-0.707106781,0.707106781,0,0,-0,1,0,0,-0.011000000,1,0,0,0"
+    A "Cover trim", "static", "0.707106781,0.707106781,0,-0.707106781,0.707106781,0,0,-0,1,0,0,-0.011000000,1,0,0,0"
+    A "Ignition rail", "static", "0.707106781,0.707106781,0,-0.707106781,0.707106781,0,0,-0,1,0,0,-0.011000000,1,0,0,0"
+    A "Fastener", "static", "0.707106781,0.707106781,0,-0.707106781,0.707106781,0,0,-0,1,-0.051972348,-0.051972348,-0.161000000,1,0,0,0"
+    A "Fastener", "static", "0.707106781,0.707106781,0,-0.707106781,0.707106781,0,0,-0,1,-0.051972348,-0.051972348,-0.086000000,1,0,0,0"
+    A "Fastener", "static", "0.707106781,0.707106781,0,-0.707106781,0.707106781,0,0,-0,1,-0.051972348,-0.051972348,-0.011000000,1,0,0,0"
+    A "Fastener", "static", "0.707106781,0.707106781,0,-0.707106781,0.707106781,0,0,-0,1,-0.051972348,-0.051972348,0.064000000,1,0,0,0"
+    A "Fastener", "static", "0.707106781,0.707106781,0,-0.707106781,0.707106781,0,0,-0,1,-0.051972348,-0.051972348,0.139000000,1,0,0,0"
+    A "Fastener", "static", "0.707106781,0.707106781,0,-0.707106781,0.707106781,0,0,-0,1,0.051972348,0.051972348,-0.161000000,1,0,0,0"
+    A "Fastener", "static", "0.707106781,0.707106781,0,-0.707106781,0.707106781,0,0,-0,1,0.051972348,0.051972348,-0.086000000,1,0,0,0"
+    A "Fastener", "static", "0.707106781,0.707106781,0,-0.707106781,0.707106781,0,0,-0,1,0.051972348,0.051972348,-0.011000000,1,0,0,0"
+    A "Fastener", "static", "0.707106781,0.707106781,0,-0.707106781,0.707106781,0,0,-0,1,0.051972348,0.051972348,0.064000000,1,0,0,0"
+    A "Fastener", "static", "0.707106781,0.707106781,0,-0.707106781,0.707106781,0,0,-0,1,0.051972348,0.051972348,0.139000000,1,0,0,0"
+    A "Header L", "static", "0.707106781,0.707106781,0,-0.707106781,0.707106781,0,0,-0,1,0,0,0,1,0,0,0"
+End Sub
+
+Sub Place3()
+    A "Camshaft", "cam", "1,0,0,-0,1,0,0,-0,1,-0.205060967,0.145663997,-0.011000000,1,0,0,0"
+    A "Cam pulley", "cam", "1,0,0,-0,1,0,0,-0,1,-0.205060967,0.145663997,-0.011000000,1,0,0,0"
+    A "Camshaft", "cam", "1,0,0,-0,1,0,0,-0,1,-0.145663997,0.205060967,-0.011000000,1,0,0,0"
+    A "Cam pulley", "cam", "1,0,0,-0,1,0,0,-0,1,-0.145663997,0.205060967,-0.011000000,1,0,0,0"
+    A "Barrel", "static", "0.707106781,0.707106781,0,-0.707106781,0.707106781,0,0,-0,1,0,0,-0.121000000,1,0,0,0"
+    A "Rod", "train", "0.852239601,0.523151663,0,-0.523151663,0.852239601,0,0,-0,1,-0.022949673,-0.013250000,-0.121000000,1,0,0,0"
+    A "Piston", "train", "0.707106781,0.707106781,0,-0.707106781,0.707106781,0,0,-0,1,-0.080496356,0.080496356,-0.121000000,1,0,0,0"
+    A "Piston pin", "train", "0.707106781,0.707106781,0,-0.707106781,0.707106781,0,0,-0,1,-0.080496356,0.080496356,-0.121000000,1,0,0,0"
+    A "Inlet elbow", "static", "-0.707106781,-0.707106781,-0,-0.707106781,0.707106781,0,0,0,-1,0,0,-0.121000000,1,0,0,0"
+    A "Velocity stack", "static", "1,0,0,-0,1,0,0,-0,1,-0.037781746,0.261629509,-0.121000000,1,0,0,0"
+    A "Barrel", "static", "0.707106781,0.707106781,0,-0.707106781,0.707106781,0,0,-0,1,0,0,-0.011000000,1,0,0,0"
+    A "Rod", "train", "0.576317083,0.817226174,0,-0.817226174,0.576317083,0,0,-0,1,0,0.026500000,-0.011000000,1,0,0,0"
+    A "Piston", "train", "0.707106781,0.707106781,0,-0.707106781,0.707106781,0,0,-0,1,-0.089894879,0.089894879,-0.011000000,1,0,0,0"
+    A "Piston pin", "train", "0.707106781,0.707106781,0,-0.707106781,0.707106781,0,0,-0,1,-0.089894879,0.089894879,-0.011000000,1,0,0,0"
+    A "Inlet elbow", "static", "-0.707106781,-0.707106781,-0,-0.707106781,0.707106781,0,0,0,-1,0,0,-0.011000000,1,0,0,0"
+    A "Velocity stack", "static", "1,0,0,-0,1,0,0,-0,1,-0.037781746,0.261629509,-0.011000000,1,0,0,0"
+    A "Barrel", "static", "0.707106781,0.707106781,0,-0.707106781,0.707106781,0,0,-0,1,0,0,0.099000000,1,0,0,0"
+    A "Rod", "train", "0.661641490,0.749820337,0,-0.749820337,0.661641490,0,0,-0,1,0.022949673,-0.013250000,0.099000000,1,0,0,0"
+    A "Piston", "train", "0.707106781,0.707106781,0,-0.707106781,0.707106781,0,0,-0,1,-0.059530564,0.059530564,0.099000000,1,0,0,0"
+    A "Piston pin", "train", "0.707106781,0.707106781,0,-0.707106781,0.707106781,0,0,-0,1,-0.059530564,0.059530564,0.099000000,1,0,0,0"
+    A "Inlet elbow", "static", "-0.707106781,-0.707106781,-0,-0.707106781,0.707106781,0,0,0,-1,0,0,0.099000000,1,0,0,0"
+    A "Velocity stack", "static", "1,0,0,-0,1,0,0,-0,1,-0.037781746,0.261629509,0.099000000,1,0,0,0"
+End Sub
+
+Sub Mates1()
+    M "Crankshaft-1", "AXIS_Z", "Crankcase-1", "AXIS_Z", "AXIS"
+    M "Crankshaft-1", "Front Plane", "Crankcase-1", "Front Plane", "PLANE"
+    M "Damper-1", "Front Plane", "Crankshaft-1", "Front Plane", "PLANE"
+    M "Damper-1", "Right Plane", "Crankshaft-1", "Right Plane", "PLANE"
+    M "Damper-1", "Top Plane", "Crankshaft-1", "Top Plane", "PLANE"
+    M "Flywheel-1", "Front Plane", "Crankshaft-1", "Front Plane", "PLANE"
+    M "Flywheel-1", "Right Plane", "Crankshaft-1", "Right Plane", "PLANE"
+    M "Flywheel-1", "Top Plane", "Crankshaft-1", "Top Plane", "PLANE"
+    M "Camshaft-1", "AXIS_Z", "Cam cover-1", "CAM_B", "AXIS"
+    M "Camshaft-1", "Front Plane", "Cam cover-1", "Front Plane", "PLANE"
+    M "Cam pulley-1", "Front Plane", "Camshaft-1", "Front Plane", "PLANE"
+    M "Cam pulley-1", "Right Plane", "Camshaft-1", "Right Plane", "PLANE"
+    M "Cam pulley-1", "Top Plane", "Camshaft-1", "Top Plane", "PLANE"
+    M "Camshaft-2", "AXIS_Z", "Cam cover-1", "CAM_A", "AXIS"
+    M "Camshaft-2", "Front Plane", "Cam cover-1", "Front Plane", "PLANE"
+    M "Cam pulley-2", "Front Plane", "Camshaft-2", "Front Plane", "PLANE"
+    M "Cam pulley-2", "Right Plane", "Camshaft-2", "Right Plane", "PLANE"
+    M "Cam pulley-2", "Top Plane", "Camshaft-2", "Top Plane", "PLANE"
+    M "Piston-1", "Right Plane", "Barrel-1", "Right Plane", "PLANE"
+    M "Piston-1", "Front Plane", "Barrel-1", "Front Plane", "PLANE"
+    M "Rod-1", "AXIS_Z", "Crankshaft-1", "PIN_1", "AXIS"
+    M "Rod-1", "Front Plane", "Piston-1", "Front Plane", "PLANE"
+    M "Rod-1", "SMALL_END", "Piston-1", "AXIS_Z", "AXIS"
+    M "Piston pin-1", "Front Plane", "Piston-1", "Front Plane", "PLANE"
+    M "Piston pin-1", "Right Plane", "Piston-1", "Right Plane", "PLANE"
+    M "Piston pin-1", "Top Plane", "Piston-1", "Top Plane", "PLANE"
+    M "Piston-2", "Right Plane", "Barrel-2", "Right Plane", "PLANE"
+    M "Piston-2", "Front Plane", "Barrel-2", "Front Plane", "PLANE"
+    M "Rod-2", "AXIS_Z", "Crankshaft-1", "PIN_2", "AXIS"
+    M "Rod-2", "Front Plane", "Piston-2", "Front Plane", "PLANE"
+    M "Rod-2", "SMALL_END", "Piston-2", "AXIS_Z", "AXIS"
+    M "Piston pin-2", "Front Plane", "Piston-2", "Front Plane", "PLANE"
+    M "Piston pin-2", "Right Plane", "Piston-2", "Right Plane", "PLANE"
+    M "Piston pin-2", "Top Plane", "Piston-2", "Top Plane", "PLANE"
+    M "Piston-3", "Right Plane", "Barrel-3", "Right Plane", "PLANE"
+    M "Piston-3", "Front Plane", "Barrel-3", "Front Plane", "PLANE"
+    M "Rod-3", "AXIS_Z", "Crankshaft-1", "PIN_3", "AXIS"
+    M "Rod-3", "Front Plane", "Piston-3", "Front Plane", "PLANE"
+    M "Rod-3", "SMALL_END", "Piston-3", "AXIS_Z", "AXIS"
+    M "Piston pin-3", "Front Plane", "Piston-3", "Front Plane", "PLANE"
+End Sub
+
+
+Sub Mates2()
+    M "Piston pin-3", "Right Plane", "Piston-3", "Right Plane", "PLANE"
+    M "Piston pin-3", "Top Plane", "Piston-3", "Top Plane", "PLANE"
+    M "Camshaft-3", "AXIS_Z", "Cam cover-2", "CAM_B", "AXIS"
+    M "Camshaft-3", "Front Plane", "Cam cover-2", "Front Plane", "PLANE"
+    M "Cam pulley-3", "Front Plane", "Camshaft-3", "Front Plane", "PLANE"
+    M "Cam pulley-3", "Right Plane", "Camshaft-3", "Right Plane", "PLANE"
+    M "Cam pulley-3", "Top Plane", "Camshaft-3", "Top Plane", "PLANE"
+    M "Camshaft-4", "AXIS_Z", "Cam cover-2", "CAM_A", "AXIS"
+    M "Camshaft-4", "Front Plane", "Cam cover-2", "Front Plane", "PLANE"
+    M "Cam pulley-4", "Front Plane", "Camshaft-4", "Front Plane", "PLANE"
+    M "Cam pulley-4", "Right Plane", "Camshaft-4", "Right Plane", "PLANE"
+    M "Cam pulley-4", "Top Plane", "Camshaft-4", "Top Plane", "PLANE"
+    M "Piston-4", "Right Plane", "Barrel-4", "Right Plane", "PLANE"
+    M "Piston-4", "Front Plane", "Barrel-4", "Front Plane", "PLANE"
+    M "Rod-4", "AXIS_Z", "Crankshaft-1", "PIN_1", "AXIS"
+    M "Rod-4", "Front Plane", "Piston-4", "Front Plane", "PLANE"
+    M "Rod-4", "SMALL_END", "Piston-4", "AXIS_Z", "AXIS"
+    M "Piston pin-4", "Front Plane", "Piston-4", "Front Plane", "PLANE"
+    M "Piston pin-4", "Right Plane", "Piston-4", "Right Plane", "PLANE"
+    M "Piston pin-4", "Top Plane", "Piston-4", "Top Plane", "PLANE"
+    M "Piston-5", "Right Plane", "Barrel-5", "Right Plane", "PLANE"
+    M "Piston-5", "Front Plane", "Barrel-5", "Front Plane", "PLANE"
+    M "Rod-5", "AXIS_Z", "Crankshaft-1", "PIN_2", "AXIS"
+    M "Rod-5", "Front Plane", "Piston-5", "Front Plane", "PLANE"
+    M "Rod-5", "SMALL_END", "Piston-5", "AXIS_Z", "AXIS"
+    M "Piston pin-5", "Front Plane", "Piston-5", "Front Plane", "PLANE"
+    M "Piston pin-5", "Right Plane", "Piston-5", "Right Plane", "PLANE"
+    M "Piston pin-5", "Top Plane", "Piston-5", "Top Plane", "PLANE"
+    M "Piston-6", "Right Plane", "Barrel-6", "Right Plane", "PLANE"
+    M "Piston-6", "Front Plane", "Barrel-6", "Front Plane", "PLANE"
+    M "Rod-6", "AXIS_Z", "Crankshaft-1", "PIN_3", "AXIS"
+    M "Rod-6", "Front Plane", "Piston-6", "Front Plane", "PLANE"
+    M "Rod-6", "SMALL_END", "Piston-6", "AXIS_Z", "AXIS"
+    M "Piston pin-6", "Front Plane", "Piston-6", "Front Plane", "PLANE"
+    M "Piston pin-6", "Right Plane", "Piston-6", "Right Plane", "PLANE"
+    M "Piston pin-6", "Top Plane", "Piston-6", "Top Plane", "PLANE"
+    Gear "Camshaft-1"
+    Gear "Camshaft-2"
+    Gear "Camshaft-3"
+    Gear "Camshaft-4"
+End Sub
+
+Sub main()
+    Dim e As Long, w As Long, i As Long, j As Long, nm() As String, x() As Double, vn As Variant, vx As Variant, vc As Variant, r As Variant, bad As Long, t As Variant, k As Variant, idm As Object, m1 As Object, st As String, v As Variant, en() As String
+    Set swApp = Application.SldWorks
+    On Error GoTo bad
+    swApp.CloseAllDocuments True
+    L "--- assembly"
+    kc = 0
+    Place1
+    Place2
+    Place3
+    ReDim nm(0 To kc - 1): ReDim en(0 To kc - 1): ReDim x(0 To kc * 16 - 1)
+    For i = 0 To kc - 1
+        nm(i) = ROOT & "solidworks\" & kn(i) & ".SLDPRT"
+        en(i) = ""
+    Next i
+    For i = 0 To kc * 16 - 1: x(i) = kx(i): Next i
+    Set Part = swApp.NewDocument(TA, 0, 0, 0)
+    Part.Extension.SetUserPreferenceInteger 263, 0, 5
+    boolstatus = Part.Extension.SaveAs(ROOT & "solidworks\Apex V6.SLDASM", 0, 1, Nothing, e, w)
+    vn = nm: vx = x: vc = en
+    r = Part.AddComponents3((vn), (vx), (vc))
+    L "  inserted " & (UBound(r) + 1) & " of " & kc
+    For i = 0 To kc - 1
+        Part.ClearSelection2 True
+        r(i).Select4 False, Nothing, False
+        If kg(i) = "static" Then Part.FixComponent Else Part.UnfixComponent
+    Next i
+    Part.ClearSelection2 True
+    CheckPos r
+    Mates1
+    Mates2
+    Part.ForceRebuild3 False
+    CheckPos r
+    st = ""
+    For i = 0 To kc - 1
+        If kg(i) <> "static" Then st = st & r(i).Name2 & "=" & r(i).GetConstrainedStatus & " "
+    Next i
+    L "  status (2 = can still move, 3 = fully defined): " & st
+    Set idm = Part.InterferenceDetectionManager
+    idm.TreatCoincidenceAsInterference = False
+    L "  interferences " & idm.GetInterferenceCount
+    idm.Done
+    Part.ShowNamedView2 "*Isometric", 7
+    Part.ViewZoomtofit2
+    boolstatus = Part.Save3(1, e, w)
+    L "  saved " & boolstatus & " err " & e
+    L "done"
+    Exit Sub
+bad:
+    L "ERR " & Err.Number & " " & Err.Description
+End Sub
+
+Sub CheckPos(r As Variant)
+    Dim i As Long, j As Long, t As Variant, d As Double, mx As Double, who As String
+    For i = 0 To kc - 1
+        t = r(i).Transform2.ArrayData
+        For j = 0 To 11
+            d = Abs(t(j) - kx(i * 16 + j)): If d > mx Then mx = d: who = r(i).Name2 & " term " & j
+        Next j
+    Next i
+    L "  largest placement error " & Format(mx, "0.0000000") & " " & who
+End Sub
