@@ -1312,11 +1312,27 @@ Sub P_Compressor()
     FinV "Compressor", "356.0-T6 Permanent Mold cast (SS)", 0.7, 0.74, 0.78, 504914.67, "-60.00,-60.00,-126.00,60.00,95.00,-26.00"
 End Sub
 
+Function Ready() As Boolean
+    ' the macro closes every open file; stop if that would lose unsaved work
+    Dim d As Object, st As String
+    Set d = swApp.GetFirstDocument
+    Do While Not d Is Nothing
+        If d.GetSaveFlag Then st = st & vbLf & d.GetTitle
+        Set d = d.GetNext
+    Loop
+    If st <> "" Then
+        MsgBox "This macro closes all open files. Save or close these first, then run it again:" & vbLf & st, vbExclamation
+        Exit Function
+    End If
+    swApp.CloseAllDocuments False
+    Ready = True
+End Function
+
 Sub main()
     Set swApp = Application.SldWorks
     On Error GoTo bad
+    If Not Ready() Then Exit Sub
     swApp.SetUserPreferenceToggle 8, False
-    swApp.CloseAllDocuments True
     L "--- parts"
     Call P_Crankcase
     Call P_Barrel

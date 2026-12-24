@@ -184,12 +184,28 @@ Sub FrontView()
     Part.ViewZoomtofit2
 End Sub
 
+Function Ready() As Boolean
+    ' the macro closes every open file; stop if that would lose unsaved work
+    Dim d As Object, st As String
+    Set d = swApp.GetFirstDocument
+    Do While Not d Is Nothing
+        If d.GetSaveFlag Then st = st & vbLf & d.GetTitle
+        Set d = d.GetNext
+    Loop
+    If st <> "" Then
+        MsgBox "This macro closes all open files. Save or close these first, then run it again:" & vbLf & st, vbExclamation
+        Exit Function
+    End If
+    swApp.CloseAllDocuments False
+    Ready = True
+End Function
+
 Sub main()
     Dim e As Long, w As Long, i As Long, k As Long, th As Double, a As Double, b As Double, d As Double, h As Double, x As Double, y As Double, t As Variant, er As Double, mx As Double, hm As Double, lo(1 To 6) As Double, hi(1 To 6) As Double, idm As Object, n As Long, c As Variant, nm As String, s As String, ca As Double, cx As Double, j As Long, tot As Long, v As Object
     Const PI = 3.14159265358979
     Set swApp = Application.SldWorks
     On Error GoTo bad
-    swApp.CloseAllDocuments True
+    If Not Ready() Then Exit Sub
     Set Part = swApp.OpenDoc6(ROOT & "solidworks\Apex V6.SLDASM", 2, 1, "", e, w)
     swApp.ActivateDoc3 "Apex V6.SLDASM", False, 0, e
     Set Part = swApp.ActiveDoc
