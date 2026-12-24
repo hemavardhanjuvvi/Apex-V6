@@ -188,7 +188,7 @@ Sub Bend(deg As Double, nm As String)
 End Sub
 
 Sub FinV(num As String, mat As String, r As Double, g As Double, b As Double, vexp As Double, bexp As String)
-    Dim v As Variant, e As Long, w As Long, m As Object, db As String, col As Variant, nm As String, rho As Double, vol As Double, st As String, i As Long, bd As Variant
+    Dim v As Variant, e As Long, w As Long, m As Object, db As String, col As Variant, nm As String, rho As Double, vol As Double, st As String, i As Long, bd As Variant, mp As Variant
     Part.SetMaterialPropertyName2 "", "SOLIDWORKS Materials", mat
     Part.Extension.CustomPropertyManager("").Add3 "Description", 30, num, 2
     Part.Extension.CustomPropertyManager("").Add3 "Material", 30, Chr(34) & "SW-Material@" & num & ".SLDPRT" & Chr(34), 2
@@ -206,13 +206,18 @@ Sub FinV(num As String, mat As String, r As Double, g As Double, b As Double, ve
     nm = Part.GetMaterialPropertyName2("", db)
     rho = Part.GetUserPreferenceDoubleValue(7)
     rho = m.Density
-    vol = m.Volume * 1000000000#
+    mp = Part.Extension.GetMassProperties2(3, e, False)  ' 3 = most accurate; the default is 0.03 % off on the headers
+    vol = mp(3) * 1000000000#
     v = Part.GetPartBox(True)
     For i = 0 To 5: st = st & Format(v(i) * 1000, "0.00") & IIf(i < 5, ",", ""): Next i
     bd = Part.GetBodies2(0, False)
-    L num & " | " & IIf(Abs(vol - vexp) < 0.0002 * vexp, "VOL OK", "VOL DIFFERS " & Format(vol, "0.0") & " want " & Format(vexp, "0.0")) & " | bodies " & (UBound(bd) + 1) & " | box " & st & IIf(st = bexp, "", " want " & bexp) & " | " & nm & " rho " & rho & " mass_g " & Format(m.Mass * 1000, "0.0")
+    L num & " | " & IIf(Abs(vol - vexp) < 0.0002 * vexp, "VOL OK", "VOL DIFFERS " & Format(vol, "0.0") & " want " & Format(vexp, "0.0")) & " | bodies " & (UBound(bd) + 1) & " | box " & st & IIf(st = bexp, "", " want " & bexp) & " | " & nm & " rho " & rho & " mass_g " & Format(mp(5) * 1000, "0.0")
     boolstatus = Part.Extension.SaveAs(ROOT & "solidworks\" & num & ".SLDPRT", 0, 1, Nothing, e, w)
-    If Not boolstatus Then L "  ! save " & e
+    If Not boolstatus Then
+        L "  ! save " & e
+    Else
+        swApp.CloseDoc Part.GetTitle  ' all 23 parts open at once take over 7 GB of memory
+    End If
 End Sub
 
 Sub P_Crankcase()
