@@ -276,6 +276,7 @@ Sub main()
     L "  saved " & boolstatus
     boolstatus = Part.Extension.SaveAs(ROOT & "step\Apex V6.STEP", 0, 1, Nothing, e, w)
     L "  step " & boolstatus
+    swApp.CloseAllDocuments True
     L "done"
     Exit Sub
 bad:

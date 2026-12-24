@@ -409,6 +409,7 @@ Sub main()
     Part.ViewZoomtofit2
     boolstatus = Part.Save3(1, e, w)
     L "  saved " & boolstatus & " err " & e
+    swApp.CloseAllDocuments True
     L "done"
     Exit Sub
 bad:
