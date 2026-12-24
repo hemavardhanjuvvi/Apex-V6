@@ -74,6 +74,6 @@ This is a geometry and motion model, not a finished engine design.
 | `macros/` | VBA macros that build the parts, assemble them and run the motion check |
 | `parts.csv` | Quantities and materials |
 
-To rebuild from nothing, make a folder `C:\Apex-V6` with `macros`, `solidworks`, `images` and `step` inside, then run the three macros in order with Tools > Macro > Run. For a different folder, change `ROOT` at the top of each macro. The macros close every open file, so save your work first; they stop if they find unsaved changes.
+To rebuild from nothing, make a folder `C:\Apex-V6` with `macros`, `solidworks`, `images` and `step` inside, then run the three macros in order with Tools > Macro > Run. For a different folder, change `ROOT` at the top of each macro. The macros close every open file, so save your work first; they stop if they find unsaved changes. SOLIDWORKS needs about 3 GB of free memory for this. Lines with `!` or `VOL DIFFERS` in `macros/log.txt` are things to check.
 
 Modelled with the SOLIDWORKS educational edition.
